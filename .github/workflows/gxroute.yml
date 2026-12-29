@@ -23,12 +23,21 @@ on:
         description: Optional upstream release tag (e.g. v2.6.0). Leave empty to build this branch.
         type: string
         required: false
+      tests_only:
+        description: Run all checks without building an installer
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+env:
+  HUSKY: '0'
+  CARGO_INCREMENTAL: '0'
+  TARGET: x86_64-pc-windows-msvc
+
 jobs:
-  windows:
+  prepare:
     # The sync helper pushes the branch and its release tag atomically.
     if: >-
       inputs.sync_tag || github.event_name == 'workflow_dispatch' ||
@@ -36,17 +45,12 @@ jobs:
         (github.ref_type == 'tag' && github.event.created) ||
         (github.ref_type == 'branch' && !contains(github.event.head_commit.message, '[gxroute-release]'))
       ))
-    runs-on: windows-latest
-    timeout-minutes: 100
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       source_sha: ${{ steps.source.outputs.sha }}
-    env:
-      HUSKY: '0'
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_RELEASE_DEBUG: '0'
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-      CARGO_PROFILE_RELEASE_LTO: 'false'
-      TARGET: x86_64-pc-windows-msvc
+      version: ${{ steps.source.outputs.version }}
+      source_id: ${{ steps.archive.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -56,6 +60,7 @@ jobs:
 
       - name: Select desktop and locked service revision
         id: source
+        shell: pwsh
         env:
           UPSTREAM_TAG: ${{ inputs.upstream_tag }}
           RELEASE_TAG: ${{ inputs.sync_tag || (github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name) || '' }}
@@ -94,26 +99,104 @@ jobs:
           path: service
           persist-credentials: false
 
-      - name: Apply Windows branding to both source trees
-        run: python branding/prepare.py
+      - name: Validate release versions and prepare the GxRoute source
+        run: |
+          python3 branding/prepare.py
+          tar --exclude=.git -czf source.tar.gz app service
+      - uses: actions/upload-artifact@v7
+        id: archive
+        with:
+          name: gxroute-source-${{ github.run_attempt }}
+          path: source.tar.gz
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+  frontend:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - &download
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.source_id }}
+          merge-multiple: true
+      - &extract
+        name: Extract prepared source
+        run: tar -xzf source.tar.gz
+      - &pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          package_json_file: app/package.json
+          run_install: false
+      - &node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26.15.0'
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+      - &install
+        name: Install frontend dependencies
+        working-directory: app
+        run: pnpm install --frozen-lockfile
+      - name: Run the full Vitest suite
+        working-directory: app
+        run: pnpm test
+      - name: Check types, architecture and lint
+        working-directory: app
+        run: |
+          pnpm typecheck
+          pnpm arch:check
+          pnpm lint
+
+  rust:
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        workspace: [app, service]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - *download
+      - *extract
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ matrix.workspace }} -> target
+          key: tests-${{ matrix.workspace }}
+          cache-on-failure: true
+      - name: Run Windows unit, integration and documentation tests
+        working-directory: ${{ matrix.workspace }}
+        run: cargo test --locked --workspace --all-features --target $env:TARGET
+
+  windows:
+    needs: [prepare, frontend, rust]
+    if: success() && !inputs.tests_only
+    runs-on: windows-latest
+    timeout-minutes: 100
+    outputs:
+      source_sha: ${{ needs.prepare.outputs.source_sha }}
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+    steps:
+      - *download
+      - *extract
 
       - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: app -> target
           cache-on-failure: true
-      - uses: pnpm/action-setup@v6
-        with:
-          package_json_file: app/package.json
-          run_install: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '26.15.0'
-          cache: pnpm
-          cache-dependency-path: app/pnpm-lock.yaml
-      - name: Install frontend dependencies
-        working-directory: app
-        run: pnpm install --frozen-lockfile
+      - *pnpm
+      - *node
+      - *install
       - name: Build service and prepare verified cores
         working-directory: app
         run: pnpm run prebuild $env:TARGET
@@ -131,7 +214,7 @@ jobs:
           "Installer SHA256 $hash" >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v7
         with:
-          name: GxRoute-${{ steps.source.outputs.version }}-windows-x64
+          name: GxRoute-${{ needs.prepare.outputs.version }}-windows-x64
           path: out/
           if-no-files-found: error
       - name: Verify installation and service on the hosted runner

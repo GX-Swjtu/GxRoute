@@ -58,7 +58,18 @@ def brand(path):
 
 # The app must link the same IPC implementation that builds the Windows service.
 manifest = tauri / "Cargo.toml"
-dependency = tomllib.loads(read(manifest))["dependencies"]["clash_verge_service_ipc"]
+desktop = tomllib.loads(read(manifest))
+lock = app / "Cargo.lock"
+packages = tomllib.loads(read(lock))["package"]
+versions = {
+    "package.json": json.loads(read(app / "package.json"))["version"],
+    "tauri.conf.json": json.loads(read(tauri / "tauri.conf.json"))["version"],
+    "Cargo.toml": desktop["package"]["version"],
+    "Cargo.lock": next(p["version"] for p in packages if p["name"] == "clash-verge"),
+}
+if len(set(versions.values())) != 1:
+    raise ValueError(f"Inconsistent desktop release versions: {versions}")
+dependency = desktop["dependencies"]["clash_verge_service_ipc"]
 version = tomllib.loads(read(service / "Cargo.toml"))["package"]["version"]
 if dependency["version"] != version:
     raise ValueError("Service version does not match desktop Cargo.toml")
@@ -68,9 +79,8 @@ change(manifest, '"clash-verge"', '"gxroute"', 2)
 change(manifest, 'description = "clash verge"', 'description = "GxRoute"')
 change(manifest, 'repository = "https://github.com/clash-verge-rev/clash-verge-rev.git"',
        'repository = "https://github.com/GX-Swjtu/GxRoute.git"')
-lock = app / "Cargo.lock"
 change(lock, 'name = "clash-verge"', 'name = "gxroute"')
-ipc = next(p for p in tomllib.loads(read(lock))["package"] if p["name"] == "clash_verge_service_ipc")
+ipc = next(p for p in packages if p["name"] == "clash_verge_service_ipc")
 change(lock, f'source = "{ipc["source"]}"\n', "")
 print(f'Building GxRoute with service {version} from {ipc["source"]}')
 
@@ -85,6 +95,7 @@ for path in [manifest, service / "Cargo.toml", nsis, app / "scripts/prebuild.mjs
 for directory, extensions in [
     (tauri / "src", {".rs"}),
     (service / "src", {".rs"}),
+    (service / "tests", {".rs"}),
     (app / "src", {".html", ".json", ".ts", ".tsx"}),
     (app / "crates/clash-verge-i18n/locales", {".yml"}),
 ]:
