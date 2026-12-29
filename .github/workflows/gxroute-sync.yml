@@ -1,0 +1,57 @@
+name: Sync upstream stable release
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Check the merge without pushing, building or publishing
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: gxroute-upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'GX-Swjtu/GxRoute' && github.ref == 'refs/heads/gxroute'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    outputs:
+      tag: ${{ steps.merge.outputs.tag }}
+      sha: ${{ steps.merge.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the latest stable release and merge it into gxroute
+        id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: python3 -I gxroute/sync.py
+      - name: Record this conflict for subsequent scheduled checks
+        if: failure() && steps.merge.outputs.conflict && !inputs.dry_run
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.merge.outputs.conflict }}
+          path: ${{ runner.temp }}/conflict.md
+          retention-days: 30
+
+  release:
+    needs: sync
+    if: needs.sync.outputs.tag && !inputs.dry_run
+    permissions:
+      actions: read
+      contents: write
+    uses: ./.github/workflows/gxroute.yml
+    with:
+      sync_tag: ${{ needs.sync.outputs.tag }}
+      sync_sha: ${{ needs.sync.outputs.sha }}
+    secrets:
+      GXROUTE_UPDATER_KEY: ${{ secrets.GXROUTE_UPDATER_KEY }}
+      GXROUTE_UPDATER_PASSWORD: ${{ secrets.GXROUTE_UPDATER_PASSWORD }}

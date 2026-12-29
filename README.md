@@ -5,6 +5,24 @@ The `gxroute` branch starts at **v2.6.0**. The upstream source and license remai
 in this repository. [The build script](gxroute/prepare.py) applies the changes to
 temporary desktop and service checkouts on the Windows runner.
 
+### Automatic upstream sync
+
+[Sync upstream stable release](https://github.com/GX-Swjtu/GxRoute/actions/workflows/gxroute-sync.yml)
+checks for a newer upstream stable release every six hours at 00:17, 06:17,
+12:17 and 18:17 UTC. Choose **Run workflow** on `gxroute` to check now. Select
+`dry_run` to check the merge without pushing, building or publishing.
+
+The job merges the upstream release tag, keeps this fork's workflow definitions,
+and pushes the branch and GxRoute tag together. It calls the Windows build and
+publication jobs directly with the merged commit. No personal token is needed.
+
+Merge conflicts and changes to the GxRoute customization files stop the push.
+Check the failed run summary for paths to resolve. Push the resolved merge to
+`gxroute` and start a new sync. Scheduled checks suppress duplicate conflict
+alerts for the same pair of commits while the 30-day conflict artifact exists.
+If a tag already exists and the build or publication failed, retry failed jobs
+in the original run. The sync job never replaces a tag.
+
 ### Publish from a tag
 
 Merge the upstream stable release into `gxroute` and push the branch to this
@@ -35,7 +53,7 @@ fails, inspect the run and retry failed jobs without moving the tag.
 
 With automatic checks enabled, both channels share the normal update badge and
 refresh schedule. If only upstream has a new stable release, **New** offers to
-open the build workflow. A signed GxRoute update takes priority when available.
+open the sync workflow. A signed GxRoute update takes priority when available.
 The existing updater downloads and verifies the installer, then waits for
 confirmation in the update dialog. The original download mirrors remain enabled.
 

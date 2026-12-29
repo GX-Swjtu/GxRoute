@@ -4,6 +4,19 @@ on:
   push:
     branches: [gxroute]
     tags: ['gxroute-v[0-9]+.[0-9]+.[0-9]+']
+  workflow_call:
+    inputs:
+      sync_tag:
+        type: string
+        required: true
+      sync_sha:
+        type: string
+        required: true
+    secrets:
+      GXROUTE_UPDATER_KEY:
+        required: true
+      GXROUTE_UPDATER_PASSWORD:
+        required: true
   workflow_dispatch:
     inputs:
       upstream_tag:
@@ -18,7 +31,7 @@ jobs:
   windows:
     # The sync helper pushes the branch and its release tag atomically.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      inputs.sync_tag || github.event_name == 'workflow_dispatch' ||
       (!github.event.deleted && (
         (github.ref_type == 'tag' && github.event.created) ||
         (github.ref_type == 'branch' && !contains(github.event.head_commit.message, '[gxroute-release]'))
@@ -38,12 +51,15 @@ jobs:
       - uses: actions/checkout@v7
         with:
           path: app
+          ref: ${{ inputs.sync_sha }}
           persist-credentials: false
 
       - name: Select desktop and locked service revision
         id: source
         env:
           UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+          RELEASE_TAG: ${{ inputs.sync_tag || (github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name) || '' }}
+          SYNC_SHA: ${{ inputs.sync_sha }}
         run: |
           Copy-Item -LiteralPath app/gxroute -Destination branding -Recurse
           if ($env:UPSTREAM_TAG) {
@@ -60,8 +76,9 @@ jobs:
           $ipc = $Matches[1]
           $sha = git -C app rev-parse HEAD
           $version = (Get-Content -Raw app/src-tauri/tauri.conf.json | ConvertFrom-Json).version
-          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF_TYPE -eq 'tag') {
-            if ($version -cnotmatch '^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$' -or $env:GITHUB_REF_NAME -cne "gxroute-v$version") {
+          if ($env:SYNC_SHA -and $sha -cne $env:SYNC_SHA) { throw 'Unexpected merge revision' }
+          if ($env:RELEASE_TAG) {
+            if ($version -cnotmatch '^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$' -or $env:RELEASE_TAG -cne "gxroute-v$version") {
               throw "Expected gxroute-v$version for this source revision"
             }
           }
@@ -141,14 +158,17 @@ jobs:
   release:
     needs: windows
     if: >-
-      github.repository == 'GX-Swjtu/GxRoute' && github.event_name == 'push' &&
-      github.ref_type == 'tag' && github.event.created && !github.event.deleted
+      github.repository == 'GX-Swjtu/GxRoute' && (
+        (inputs.sync_tag && github.ref == 'refs/heads/gxroute') ||
+        (github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted)
+      )
     permissions:
       actions: read
       contents: write
     uses: ./.github/workflows/gxroute-verify.yml
     with:
       source_sha: ${{ needs.windows.outputs.source_sha }}
+      release_tag: ${{ inputs.sync_tag || github.ref_name }}
     secrets:
       GXROUTE_UPDATER_KEY: ${{ secrets.GXROUTE_UPDATER_KEY }}
       GXROUTE_UPDATER_PASSWORD: ${{ secrets.GXROUTE_UPDATER_PASSWORD }}

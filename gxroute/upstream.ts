@@ -6,7 +6,7 @@ import { showNotice } from '@/services/notice-service'
 import { openExternalUrl } from '@/utils/open-external-url'
 import { version } from '@root/package.json'
 
-const buildUrl = 'https://github.com/GX-Swjtu/GxRoute/actions/workflows/gxroute.yml'
+const buildUrl = 'https://github.com/GX-Swjtu/GxRoute/actions/workflows/gxroute-sync.yml'
 
 export const checkUpstream = async (): Promise<string | null> => {
   const response = await fetch(
@@ -31,8 +31,8 @@ export const checkUpstream = async (): Promise<string | null> => {
 
 export const offerUpstreamBuild = async (tag: string) => {
   const message = i18n.language?.startsWith('zh')
-    ? '上游已发布 ' + tag + '。是否打开 GxRoute 构建页面？在 Run workflow 的 upstream_tag 中填入 ' + tag + ' 即可拉取源码并编译。'
-    : 'Upstream ' + tag + ' is available. Open GxRoute Actions and enter ' + tag + ' in upstream_tag to build it?'
+    ? '上游已发布 ' + tag + '。GxRoute 每 6 小时自动检查一次。是否打开 GitHub Actions 查看进度或立即同步？'
+    : 'Upstream ' + tag + ' is available. GxRoute checks every 6 hours. Open GitHub Actions to see progress or sync now?'
   try {
     if (await ask(message, { title: 'GxRoute' })) await openExternalUrl(buildUrl)
   } catch (error) {
