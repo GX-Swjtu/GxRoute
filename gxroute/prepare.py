@@ -78,7 +78,7 @@ print(f'Building GxRoute with service {version} from {ipc["source"]}')
 nsis = tauri / "packages/windows/installer.nsi"
 cut(nsis, "  ; Check if clash-meta-alpha.exe is running", "!macroend")
 cut(nsis, "  ; Clean legacy auto-launch registry entries", "  !insertmacro SetContext", 2)
-cut(nsis, "    ; Remove legacy public desktop shortcuts", "  \x24{EndIf}\n\n  ; Remove registry information")
+cut(nsis, "    ; Remove legacy public desktop shortcuts", "  ${EndIf}\n\n  ; Remove registry information")
 for path in [manifest, service / "Cargo.toml", nsis, app / "scripts/prebuild.mjs",
              tauri / "tauri.conf.json", tauri / "tauri.windows.conf.json"]:
     brand(path)
@@ -96,25 +96,32 @@ for directory, extensions in [
 config_path = tauri / "tauri.conf.json"
 config = json.loads(read(config_path))
 config["bundle"]["createUpdaterArtifacts"] = False
-config["plugins"]["updater"]["endpoints"] = []
+branding = Path(__file__).parent
+updater = config["plugins"]["updater"]
+updater["pubkey"] = read(branding / "updater.pub").strip()
+upstream = "github.com/clash-verge-rev/clash-verge-rev/releases"
+fork = "github.com/GX-Swjtu/GxRoute/releases"
+updater["endpoints"] = [
+    url.replace(upstream + "/download/updater/", fork + "/latest/download/")
+    for url in updater["endpoints"]
+]
+if not updater["endpoints"] or not all(fork + "/latest/download/" in url for url in updater["endpoints"]):
+    raise ValueError("Review the upstream updater endpoints before building")
 write(config_path, json.dumps(config, indent=2, ensure_ascii=False) + "\n")
-change(tauri / "src/config/verge.rs", "auto_check_update: Some(true)", "auto_check_update: Some(false)")
-change(tauri / "src/utils/resolve/mod.rs", "    init_silent_updater();\n", "")
-update = app / "src/services/update.ts"
-change(update, "  check,\n", "")
-change(update, "  options?: CheckOptions,", "  _options?: CheckOptions,")
-change(update, "return check(options ?? {})", "return null")
-settings = app / "src/components/setting/setting-verge-advanced.tsx"
-change(settings, "import { checkForUpdate as checkUpdate } from '@/services/update'",
-       "import { openUrl } from '@tauri-apps/plugin-opener'")
-change(settings, "import { updateLastCheckTime } from '@/hooks/use-update'\n", "")
-cut(settings, "      const info = await checkUpdate()", "    } catch (err)")
-change(settings, "    try {\n    } catch (err)", """    try {
-      await openUrl('https://github.com/GX-Swjtu/GxRoute/actions/workflows/gxroute.yml')
-    } catch (err)""")
-misc = app / "src/components/setting/mods/misc-viewer.tsx"
-change(misc, "checked={values.autoCheckUpdate}", "disabled checked={false}")
-change(misc, "auto_check_update: values.autoCheckUpdate,", "auto_check_update: false,")
+change(app / "src/components/setting/mods/update-viewer.tsx",
+       upstream + "/tag/v", fork + "/tag/gxroute-v")
+
+# Check upstream in parallel with the daily signed GxRoute update, even if either server is down.
+core = tauri / "src/core"
+(core / "updater").mkdir(exist_ok=True)
+write(core / "updater/upstream.rs", read(branding / "upstream.rs"))
+change(core / "updater.rs", "pub struct SilentUpdater {", "mod upstream;\n\npub struct SilentUpdater {")
+change(core / "updater.rs", "if let Err(e) = self.check_and_download(&app_handle).await {",
+       """let (release, update) = tokio::join!(upstream::check(&app_handle), self.check_and_download(&app_handle));
+            if let Err(e) = release {
+                logging!(warn, Type::System, "Upstream release check failed: {e}");
+            }
+            if let Err(e) = update {""")
 write(app / "src/assets/image/logo.svg", """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 117 27">
   <text x="1" y="21" font-family="Segoe UI, sans-serif" font-size="23" font-weight="700">GxRoute</text>
 </svg>
