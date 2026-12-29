@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Check the merge without pushing, building or publishing
+        description: Test the merged source without pushing, packaging or publishing
         type: boolean
         default: false
 
@@ -22,10 +22,11 @@ jobs:
     timeout-minutes: 15
     permissions:
       actions: read
-      contents: write
+      contents: read
     outputs:
       tag: ${{ steps.merge.outputs.tag }}
       sha: ${{ steps.merge.outputs.sha }}
+      bundle_id: ${{ steps.bundle.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
       - name: Check the latest stable release and merge it into gxroute
@@ -34,6 +35,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: python3 -I gxroute/sync.py
+      - name: Save the candidate commit for testing
+        if: steps.merge.outputs.tag
+        id: bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: gxroute-merge-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/merge.bundle
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
       - name: Record this conflict for subsequent scheduled checks
         if: failure() && steps.merge.outputs.conflict && !inputs.dry_run
         uses: actions/upload-artifact@v7
@@ -44,7 +55,7 @@ jobs:
 
   release:
     needs: sync
-    if: needs.sync.outputs.tag && !inputs.dry_run
+    if: needs.sync.outputs.tag
     permissions:
       actions: read
       contents: write
@@ -52,6 +63,8 @@ jobs:
     with:
       sync_tag: ${{ needs.sync.outputs.tag }}
       sync_sha: ${{ needs.sync.outputs.sha }}
+      bundle_id: ${{ needs.sync.outputs.bundle_id }}
+      tests_only: ${{ inputs.dry_run || false }}
     secrets:
       GXROUTE_UPDATER_KEY: ${{ secrets.GXROUTE_UPDATER_KEY }}
       GXROUTE_UPDATER_PASSWORD: ${{ secrets.GXROUTE_UPDATER_PASSWORD }}

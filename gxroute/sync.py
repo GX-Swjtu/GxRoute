@@ -132,15 +132,14 @@ def main():
     else:
         raise RuntimeError("Refusing to replace a different release at the same or a newer version")
 
-    if preview:
-        report(f"Dry run passed for **{release_tag}**. Nothing was pushed.")
-        return
-    if git("ls-remote", "--refs", "origin", BRANCH).split()[0] != base:
-        raise RuntimeError("The branch changed during synchronization. Start a new run.")
-    git("push", "--atomic", "--no-follow-tags", "origin", f"{commit}:{BRANCH}", f"{commit}:{ref}")
+    # Include the base itself so a manually resolved merge also produces a nonempty bundle.
+    candidate = "refs/heads/gxroute-candidate"
+    git("update-ref", candidate, commit)
+    git("bundle", "create", str(Path(os.environ["RUNNER_TEMP"]) / "merge.bundle"),
+        candidate, "--not", f"{base}^@")
     output("sha", commit)
     output("tag", release_tag)
-    report(f"Building [{release_tag}](https://github.com/{FORK}/tree/{release_tag}) at {commit}.")
+    report(f"Testing **{release_tag}** at {commit}. Nothing has been pushed.")
 
 
 if __name__ == "__main__":

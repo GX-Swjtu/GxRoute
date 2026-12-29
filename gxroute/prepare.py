@@ -125,7 +125,7 @@ change(app / "src/components/setting/mods/update-viewer.tsx",
 # Share the update badge and refresh policy. Only signed GxRoute updates reach the installer.
 write(app / "src/services/upstream.ts", read(branding / "upstream.ts"))
 hook = app / "src/hooks/use-update.ts"
-change(hook, "import { checkForUpdate }", "import { checkUpstream } from '@/services/upstream'\nimport { checkForUpdate }")
+change(hook, "from '@/services/update'", "from '@/services/update'\nimport { checkUpstream } from '@/services/upstream'")
 change(hook, """  const { data: updateInfo, isFetching: isValidating } = useQuery({
     queryKey: ['checkUpdate'],
     queryFn: fetchUpdate,""", "  const schedule = {")
@@ -144,7 +144,7 @@ change(hook, """    refetchOnWindowFocus: false,
   const checkUpdate""")
 change(hook, "    updateInfo,\n", "    updateInfo,\n    upstreamTag,\n")
 button = app / "src/components/layout/update-button.tsx"
-change(button, "import { useUpdate }", "import { offerUpstreamBuild } from '@/services/upstream'\nimport { useUpdate }")
+change(button, "from '@/hooks/use-update'", "from '@/hooks/use-update'\nimport { offerUpstreamBuild } from '@/services/upstream'")
 change(button, "const { updateInfo }", "const { updateInfo, upstreamTag }")
 change(button, "if (!updateInfo?.available) return null", "if (!updateInfo?.available && !upstreamTag) return null")
 change(button, "onClick={() => viewerRef.current?.open()}", """onClick={() => {
@@ -153,7 +153,7 @@ change(button, "onClick={() => viewerRef.current?.open()}", """onClick={() => {
         }}""")
 for path in ["home/system-info-card.tsx", "setting/setting-verge-advanced.tsx"]:
     component = app / "src/components" / path
-    change(component, "import { showNotice }", "import { checkUpstream, offerUpstreamBuild } from '@/services/upstream'\nimport { showNotice }")
+    change(component, "import { version", "import { checkUpstream, offerUpstreamBuild } from '@/services/upstream'\nimport { version")
     change(component, "if (!info?.available) {", """if (!info?.available) {
         const tag = await checkUpstream().catch(() => null)
         if (tag) return offerUpstreamBuild(tag)""")

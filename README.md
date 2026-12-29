@@ -3,18 +3,28 @@
 Personal build of [Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev).
 The `gxroute` branch starts at **v2.6.0**. The upstream source and license remain
 in this repository. [The build script](gxroute/prepare.py) applies the changes to
-temporary desktop and service checkouts on the Windows runner.
+temporary desktop and service checkouts before testing and packaging.
 
 ### Automatic upstream sync
 
 [Sync upstream stable release](https://github.com/GX-Swjtu/GxRoute/actions/workflows/gxroute-sync.yml)
 checks for a newer upstream stable release every six hours at 00:17, 06:17,
 12:17 and 18:17 UTC. Choose **Run workflow** on `gxroute` to check now. Select
-`dry_run` to check the merge without pushing, building or publishing.
+`dry_run` to test the merge without pushing, packaging or publishing.
 
-The job merges the upstream release tag, keeps this fork's workflow definitions,
-and pushes the branch and GxRoute tag together. It calls the Windows build and
-publication jobs directly with the merged commit. No personal token is needed.
+The job merges the upstream release tag on a temporary runner and keeps this
+fork's workflow definitions. It checks the four desktop version files and
+applies the GxRoute changes to the desktop and the pinned service. Three jobs
+then check the same source archive in parallel:
+
+- Frontend Vitest suite, TypeScript, architecture checks and ESLint.
+- Windows x64 Rust tests for the desktop and all workspace crates, with all features.
+- Windows x64 Rust tests for the service, including its integration tests.
+
+Only after all three jobs succeed does the sync push the tested commit and
+GxRoute tag together. If the branch has moved, start a new sync. The Windows
+installer build uses the same source archive. Tag pushes and manual builds
+also run these checks before packaging. No personal token is needed.
 
 Merge conflicts and changes to the GxRoute customization files stop the push.
 Check the failed run summary for paths to resolve. Push the resolved merge to
@@ -43,6 +53,7 @@ fails, inspect the run and retry failed jobs without moving the tag.
    and choose **Run workflow** on the `gxroute` branch.
 2. Leave `upstream_tag` blank to build the branch, or enter an upstream stable
    release tag such as `v2.6.0` to try a newer version without changing the branch.
+   Select `tests_only` to stop before building the installer.
 3. Enter the successful build's numeric run ID in
    [Verify and publish GxRoute](https://github.com/GX-Swjtu/GxRoute/actions/workflows/gxroute-verify.yml).
    Leave **publish** off for a test or enable it to sign and publish a stable

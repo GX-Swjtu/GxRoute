@@ -12,6 +12,12 @@ on:
       sync_sha:
         type: string
         required: true
+      bundle_id:
+        type: string
+        required: true
+      tests_only:
+        type: boolean
+        required: true
     secrets:
       GXROUTE_UPDATER_KEY:
         required: true
@@ -55,8 +61,26 @@ jobs:
       - uses: actions/checkout@v7
         with:
           path: app
-          ref: ${{ inputs.sync_sha }}
+          fetch-depth: ${{ inputs.sync_tag && '0' || '1' }}
           persist-credentials: false
+      - &candidate
+        name: Download the candidate commit
+        if: inputs.sync_tag
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ inputs.bundle_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}
+      - &checkout-candidate
+        name: Verify and select the candidate commit
+        if: inputs.sync_tag
+        working-directory: app
+        env:
+          SYNC_SHA: ${{ inputs.sync_sha }}
+        run: |
+          git fetch --no-tags "$RUNNER_TEMP/merge.bundle" refs/heads/gxroute-candidate
+          test "$(git rev-parse FETCH_HEAD)" = "$SYNC_SHA"
+          git merge-base --is-ancestor "$GITHUB_SHA" "$SYNC_SHA"
 
       - name: Select desktop and locked service revision
         id: source
@@ -67,6 +91,10 @@ jobs:
           SYNC_SHA: ${{ inputs.sync_sha }}
         run: |
           Copy-Item -LiteralPath app/gxroute -Destination branding -Recurse
+          if ($env:SYNC_SHA) {
+            git -C app switch --detach $env:SYNC_SHA
+            if ($LASTEXITCODE) { throw 'Unable to select the candidate commit' }
+          }
           if ($env:UPSTREAM_TAG) {
             if ($env:UPSTREAM_TAG -cnotmatch '^v\d+\.\d+\.\d+$') { throw 'Expected a stable release tag' }
             git -C app fetch --no-tags --depth=1 https://github.com/clash-verge-rev/clash-verge-rev.git "refs/tags/$env:UPSTREAM_TAG"
@@ -174,9 +202,40 @@ jobs:
         working-directory: ${{ matrix.workspace }}
         run: cargo test --locked --workspace --all-features --target $env:TARGET
 
-  windows:
+  push:
     needs: [prepare, frontend, rust]
-    if: success() && !inputs.tests_only
+    if: success() && inputs.sync_tag && !inputs.tests_only && github.ref == 'refs/heads/gxroute'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: app
+          fetch-depth: 0
+      - *candidate
+      - *checkout-candidate
+      - name: Push only the tested merge and release tag
+        working-directory: app
+        env:
+          SHA: ${{ needs.prepare.outputs.source_sha }}
+          TAG: ${{ inputs.sync_tag }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse FETCH_HEAD)" = "$SHA"
+          test "$(git ls-remote --refs origin refs/heads/gxroute | cut -f1)" = "$GITHUB_SHA" || {
+            echo '::error::The branch changed during testing. Start a new sync.'
+            exit 1
+          }
+          git push --atomic --no-follow-tags origin "$SHA:refs/heads/gxroute" "$SHA:refs/tags/$TAG"
+
+  windows:
+    needs: [prepare, frontend, rust, push]
+    if: >-
+      !cancelled() && !inputs.tests_only &&
+      needs.prepare.result == 'success' && needs.frontend.result == 'success' &&
+      needs.rust.result == 'success' && (!inputs.sync_tag || needs.push.result == 'success')
     runs-on: windows-latest
     timeout-minutes: 100
     outputs:
@@ -241,7 +300,7 @@ jobs:
   release:
     needs: windows
     if: >-
-      github.repository == 'GX-Swjtu/GxRoute' && (
+      !cancelled() && needs.windows.result == 'success' && github.repository == 'GX-Swjtu/GxRoute' && (
         (inputs.sync_tag && github.ref == 'refs/heads/gxroute') ||
         (github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted)
       )
