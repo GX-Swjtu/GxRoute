@@ -1,0 +1,79 @@
+name: Verify GxRoute Windows artifact
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Run ID of a GxRoute Windows x64 build in this repository
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download and verify the selected artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          if ($env:RUN_ID -notmatch '^\d+$') { throw 'Invalid run ID' }
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:RUN_ID" | ConvertFrom-Json
+          if ($run.path -ne '.github/workflows/gxroute.yml' -or $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY -or
+              $run.event -notin @('push','workflow_dispatch')) { throw 'Unexpected build origin' }
+          gh run download $env:RUN_ID --repo $env:GITHUB_REPOSITORY --pattern 'GxRoute-*-windows-x64' --dir bundle
+          if ($LASTEXITCODE) { throw 'Could not download the build' }
+          $packages = @(Get-ChildItem bundle -Recurse -Filter '*-setup.exe')
+          if ($packages.Count -ne 1) { throw 'Expected one installer' }
+          $sum = (Get-Content -Raw (Join-Path $packages[0].DirectoryName 'SHA256SUMS.txt')).Split(' ')[0]
+          if ((Get-FileHash $packages[0].FullName).Hash -ne $sum) { throw 'Installer hash mismatch' }
+          "Verified installer from run $env:RUN_ID at $($run.head_sha) with SHA256 $sum" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Inspect the installed files and service
+        run: |
+          $installer = Get-ChildItem bundle -Recurse -Filter '*-setup.exe'
+          $proc = Start-Process $installer.FullName -ArgumentList '/S','/LANG=1033' -WindowStyle Hidden -Wait -PassThru
+          if ($proc.ExitCode) { throw "NSIS exit code $($proc.ExitCode)" }
+          $dir = Join-Path $env:ProgramFiles GxRoute
+          $files = Get-ChildItem $dir -Recurse -File
+          $files | ForEach-Object {
+            [pscustomobject]@{ File = $_.FullName.Substring($dir.Length + 1)
+              Product = $_.VersionInfo.ProductName; Description = $_.VersionInfo.FileDescription }
+          } | Format-Table -AutoSize
+          foreach ($name in 'gxroute.exe','gxroute-core.exe','gxroute-core-alpha.exe','uninstall.exe',
+              'resources/gxroute-service.exe','resources/gxroute-service-install.exe','resources/gxroute-service-uninstall.exe') {
+            if (-not (Test-Path -LiteralPath (Join-Path $dir $name))) { throw "Missing $name" }
+          }
+          if ($files.Name -match '^(clash-verge|verge-mihomo|frontend-contract)') { throw 'Unexpected legacy file' }
+          foreach ($core in 'gxroute-core','gxroute-core-alpha') {
+            $approved = Join-Path $env:ProgramData "gxroute-service/cores/$core.exe"
+            if ((Get-FileHash $approved).Hash -ne (Get-FileHash "$dir/$core.exe").Hash) { throw "Incorrect staging of $core" }
+          }
+          & "$dir/resources/gxroute-service-install.exe" --install-service
+          if ($LASTEXITCODE) { throw 'Service could not start' }
+          $service = Get-CimInstance Win32_Service -Filter "Name='gxroute_service'"
+          $service | Format-List Name, DisplayName, State, StartMode, PathName
+          if ($service.State -ne 'Running' -or $service.DisplayName -ne 'GxRoute Service') { throw 'Invalid service' }
+
+      - name: Inspect the running application and WebView2 host
+        run: |
+          $app = Start-Process "$env:ProgramFiles/GxRoute/gxroute.exe" -PassThru -WindowStyle Hidden
+          for ($i=0; $i -lt 60; $i++) {
+            Start-Sleep -Seconds 1
+            $app.Refresh()
+            if ($app.HasExited) { throw "Early exit $($app.ExitCode)" }
+            $web = Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe' AND ParentProcessId=$($app.Id)"
+            if ($web -and (Get-Process gxroute-core -ErrorAction SilentlyContinue)) { break }
+          }
+          Get-Process gxroute* | Select-Object Name, Id, MainWindowTitle, Path | Format-Table -AutoSize
+          foreach ($p in $web) {
+            $p | Format-List Name, ProcessId, ParentProcessId
+            [regex]::Matches($p.CommandLine, '--webview-exe-(name|version)=[^\s]+').Value
+          }
+          if (-not (Get-Process gxroute-core -ErrorAction SilentlyContinue)) { throw 'Core did not start' }
+          if (-not $web) { throw 'WebView2 host did not start' }
+          if ($app.MainWindowTitle -and $app.MainWindowTitle -ne 'GxRoute') { throw 'Unexpected window title' }

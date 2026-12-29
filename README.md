@@ -1,3 +1,33 @@
+# GxRoute for Windows x64
+
+Personal build of [Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev).
+The `gxroute` branch starts at **v2.6.0**. The upstream source and license remain
+in this repository. [The build script](gxroute/prepare.py) applies the changes to
+temporary desktop and service checkouts on the Windows runner.
+
+1. Open [GxRoute Windows x64](https://github.com/GX-Swjtu/GxRoute/actions/workflows/gxroute.yml)
+   and choose **Run workflow** on the `gxroute` branch.
+2. Leave `upstream_tag` blank to build the branch, or enter an upstream stable
+   release tag such as `v2.6.0` to try a newer version without changing the branch.
+3. Download the Windows x64 artifact from a successful run. Compare the installer
+   SHA-256 with the job summary. The installer is unsigned. Application updates
+   are manual so the official updater cannot replace this build.
+4. To check a built installer on a fresh runner, enter its run ID in
+   [Verify GxRoute Windows artifact](https://github.com/GX-Swjtu/GxRoute/actions/workflows/gxroute-verify.yml).
+
+The build reads the service revision from the desktop Cargo.lock. The client and
+Windows service share this revision. The upstream build downloads the current
+stable and alpha Mihomo cores and the geographic databases. Their versions can
+change between builds. The installation uses its own GxRoute service and data
+folder. The application icon, deep links and subscription protocol remain compatible
+with the upstream project.
+
+To make a tested release the branch baseline, fetch the tag from the upstream
+repository, merge it into `gxroute`, and push the branch to this fork. Keep
+upstream release tags local. Pushing release tags can run upstream publishing jobs.
+
+---
+
 <h1 align="center">
   <img src="./src-tauri/icons/icon.png" alt="Clash" width="128" />
   <br>
