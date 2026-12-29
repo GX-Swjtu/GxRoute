@@ -1,0 +1,120 @@
+name: GxRoute Windows x64
+on:
+  push:
+    branches: [gxroute]
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: Optional upstream release tag (e.g. v2.6.0). Leave empty to build this branch.
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 100
+    env:
+      HUSKY: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: app
+          persist-credentials: false
+
+      - name: Select desktop and locked service revision
+        id: source
+        env:
+          UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+        run: |
+          Copy-Item -LiteralPath app/gxroute -Destination branding -Recurse
+          if ($env:UPSTREAM_TAG) {
+            if ($env:UPSTREAM_TAG -cnotmatch '^v\d+\.\d+\.\d+$') { throw 'Expected a stable release tag' }
+            git -C app fetch --no-tags --depth=1 https://github.com/clash-verge-rev/clash-verge-rev.git "refs/tags/$env:UPSTREAM_TAG"
+            if ($LASTEXITCODE) { throw 'Unable to fetch release' }
+            git -C app switch --detach FETCH_HEAD
+            if ($LASTEXITCODE) { throw 'Unable to select release' }
+          }
+          $source = Get-Content -Raw app/Cargo.lock
+          if ($source -notmatch 'git\+https://github\.com/clash-verge-rev/clash-verge-service-ipc\.git\?branch=main#([0-9a-f]{40})"') {
+            throw 'Check the upstream service dependency'
+          }
+          "ipc=$($Matches[1])" >> $env:GITHUB_OUTPUT
+          $version = (Get-Content -Raw app/src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "GxRoute $version based on $(git -C app rev-parse HEAD) with service $($Matches[1])" >> $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/checkout@v7
+        with:
+          repository: clash-verge-rev/clash-verge-service-ipc
+          ref: ${{ steps.source.outputs.ipc }}
+          path: service
+          persist-credentials: false
+
+      - name: Apply Windows branding to both source trees
+        run: python branding/prepare.py
+
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app -> target
+          cache-on-failure: true
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: app/package.json
+          run_install: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26.15.0'
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+      - name: Install frontend dependencies
+        working-directory: app
+        run: pnpm install --frozen-lockfile
+      - name: Build service and prepare verified cores
+        working-directory: app
+        run: pnpm run prebuild $env:TARGET
+      - name: Build the Windows installer
+        working-directory: app
+        run: pnpm exec tauri build --target $env:TARGET --bundles nsis
+      - name: Collect the installer
+        run: |
+          $installers = @(Get-ChildItem "app/target/$env:TARGET/release/bundle/nsis" -Filter '*.exe')
+          if ($installers.Count -ne 1) { throw 'Expected exactly one installer' }
+          New-Item -ItemType Directory -Path out
+          Copy-Item -LiteralPath $installers[0].FullName -Destination out
+          $hash = (Get-FileHash $installers[0].FullName -Algorithm SHA256).Hash
+          "$hash  $($installers[0].Name)" | Set-Content out/SHA256SUMS.txt -Encoding ascii
+          "Installer SHA256 $hash" >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: GxRoute-${{ steps.source.outputs.version }}-windows-x64
+          path: out/
+          if-no-files-found: error
+      - name: Verify installation and service on the hosted runner
+        timeout-minutes: 5
+        run: |
+          $setup = Get-ChildItem out -Filter '*.exe'
+          $proc = Start-Process -FilePath $setup.FullName -ArgumentList '/S','/LANG=1033' -PassThru -Wait -WindowStyle Hidden
+          if ($proc.ExitCode) { throw "Installation failed ($($proc.ExitCode))" }
+          $dir = Join-Path $env:ProgramFiles 'GxRoute'
+          $exe = Get-Item "$dir/gxroute.exe"
+          $exe.VersionInfo | Format-List ProductName,FileDescription,ProductVersion
+          if ($exe.VersionInfo.ProductName -ne 'GxRoute') { throw 'Unexpected product name' }
+          foreach ($name in 'gxroute-core','gxroute-core-alpha') {
+            & "$dir/$name.exe" -v
+            if ($LASTEXITCODE) { throw "Invalid core $name" }
+          }
+          & "$dir/resources/gxroute-service-install.exe" --install-service
+          if ($LASTEXITCODE) { throw 'Service installation failed' }
+          $svc = Get-CimInstance Win32_Service -Filter "Name = 'gxroute_service'"
+          $svc | Format-List Name,DisplayName,State,PathName
+          if ($svc.DisplayName -ne 'GxRoute Service' -or $svc.State -ne 'Running' -or
+              $svc.PathName -notlike '*\gxroute-service.exe*') { throw 'Service verification failed' }
