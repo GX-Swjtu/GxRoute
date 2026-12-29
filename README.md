@@ -17,9 +17,9 @@ temporary desktop and service checkouts on the Windows runner.
    The Tauri updater signature is separate from Windows Authenticode. The
    installer has no Windows code-signing certificate.
 
-With automatic checks enabled, the desktop app checks both channels on startup
-and every 24 hours while running. A newer stable upstream version triggers a
-Windows notification once per tag. Only GxRoute releases can supply app updates.
+With automatic checks enabled, both channels share the normal update badge and
+refresh schedule. If only upstream has a new stable release, **New** offers to
+open the build workflow. A signed GxRoute update takes priority when available.
 The existing updater downloads and verifies the installer, then waits for
 confirmation in the update dialog. The original download mirrors remain enabled.
 

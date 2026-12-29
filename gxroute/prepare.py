@@ -111,17 +111,41 @@ write(config_path, json.dumps(config, indent=2, ensure_ascii=False) + "\n")
 change(app / "src/components/setting/mods/update-viewer.tsx",
        upstream + "/tag/v", fork + "/tag/gxroute-v")
 
-# Check upstream in parallel with the daily signed GxRoute update, even if either server is down.
-core = tauri / "src/core"
-(core / "updater").mkdir(exist_ok=True)
-write(core / "updater/upstream.rs", read(branding / "upstream.rs"))
-change(core / "updater.rs", "pub struct SilentUpdater {", "mod upstream;\n\npub struct SilentUpdater {")
-change(core / "updater.rs", "if let Err(e) = self.check_and_download(&app_handle).await {",
-       """let (release, update) = tokio::join!(upstream::check(&app_handle), self.check_and_download(&app_handle));
-            if let Err(e) = release {
-                logging!(warn, Type::System, "Upstream release check failed: {e}");
-            }
-            if let Err(e) = update {""")
+# Share the update badge and refresh policy. Only signed GxRoute updates reach the installer.
+write(app / "src/services/upstream.ts", read(branding / "upstream.ts"))
+hook = app / "src/hooks/use-update.ts"
+change(hook, "import { checkForUpdate }", "import { checkUpstream } from '@/services/upstream'\nimport { checkForUpdate }")
+change(hook, """  const { data: updateInfo, isFetching: isValidating } = useQuery({
+    queryKey: ['checkUpdate'],
+    queryFn: fetchUpdate,""", "  const schedule = {")
+change(hook, """    refetchOnWindowFocus: false,
+  })
+
+  const checkUpdate""", """    refetchOnWindowFocus: false,
+  }
+  const { data: updateInfo, isFetching: isValidating } = useQuery({
+    ...schedule, queryKey: ['checkUpdate'], queryFn: fetchUpdate,
+  })
+  const { data: upstreamTag } = useQuery({
+    ...schedule, queryKey: ['gxrouteUpstream'], queryFn: checkUpstream,
+  })
+
+  const checkUpdate""")
+change(hook, "    updateInfo,\n", "    updateInfo,\n    upstreamTag,\n")
+button = app / "src/components/layout/update-button.tsx"
+change(button, "import { useUpdate }", "import { offerUpstreamBuild } from '@/services/upstream'\nimport { useUpdate }")
+change(button, "const { updateInfo }", "const { updateInfo, upstreamTag }")
+change(button, "if (!updateInfo?.available) return null", "if (!updateInfo?.available && !upstreamTag) return null")
+change(button, "onClick={() => viewerRef.current?.open()}", """onClick={() => {
+          if (updateInfo?.available) viewerRef.current?.open()
+          else if (upstreamTag) void offerUpstreamBuild(upstreamTag)
+        }}""")
+for path in ["home/system-info-card.tsx", "setting/setting-verge-advanced.tsx"]:
+    component = app / "src/components" / path
+    change(component, "import { showNotice }", "import { checkUpstream, offerUpstreamBuild } from '@/services/upstream'\nimport { showNotice }")
+    change(component, "if (!info?.available) {", """if (!info?.available) {
+        const tag = await checkUpstream().catch(() => null)
+        if (tag) return offerUpstreamBuild(tag)""")
 write(app / "src/assets/image/logo.svg", """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 117 27">
   <text x="1" y="21" font-family="Segoe UI, sans-serif" font-size="23" font-weight="700">GxRoute</text>
 </svg>
