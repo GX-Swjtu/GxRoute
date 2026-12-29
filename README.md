@@ -9,11 +9,25 @@ temporary desktop and service checkouts on the Windows runner.
    and choose **Run workflow** on the `gxroute` branch.
 2. Leave `upstream_tag` blank to build the branch, or enter an upstream stable
    release tag such as `v2.6.0` to try a newer version without changing the branch.
-3. Download the Windows x64 artifact from a successful run. Compare the installer
-   SHA-256 with the job summary. The installer is unsigned. Application updates
-   are manual so the official updater cannot replace this build.
-4. To check a built installer on a fresh runner, enter its run ID in
-   [Verify GxRoute Windows artifact](https://github.com/GX-Swjtu/GxRoute/actions/workflows/gxroute-verify.yml).
+3. Enter the successful build's numeric run ID in
+   [Verify and publish GxRoute](https://github.com/GX-Swjtu/GxRoute/actions/workflows/gxroute-verify.yml).
+   Leave **publish** off for a test or enable it to sign and publish a stable
+   release after verifying the application, WebView2, both cores and the service.
+4. Install from [Releases](https://github.com/GX-Swjtu/GxRoute/releases/latest).
+   The Tauri updater signature is separate from Windows Authenticode. The
+   installer has no Windows code-signing certificate.
+
+With automatic checks enabled, the desktop app checks both channels on startup
+and every 24 hours while running. A newer stable upstream version triggers a
+Windows notification once per tag. Only GxRoute releases can supply app updates.
+The existing updater downloads and verifies the installer, then waits for
+confirmation in the update dialog. The original download mirrors remain enabled.
+
+The publication job uses the repository secrets `GXROUTE_UPDATER_KEY` and
+`GXROUTE_UPDATER_PASSWORD` in a separate runner. Keep the private key backed up
+outside this repository. The matching public key is in `gxroute/updater.pub`.
+Publish strictly increasing versions with both update manifests. A build artifact
+alone does not change the update channel.
 
 The build reads the service revision from the desktop Cargo.lock. The client and
 Windows service share this revision. The upstream build downloads the current

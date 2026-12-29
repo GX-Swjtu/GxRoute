@@ -1,4 +1,4 @@
-name: Verify GxRoute Windows artifact
+name: Verify and publish GxRoute
 on:
   workflow_dispatch:
     inputs:
@@ -6,6 +6,10 @@ on:
         description: Run ID of a GxRoute Windows x64 build in this repository
         type: string
         required: true
+      publish:
+        description: Sign the verified installer and publish a stable GitHub release
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -15,8 +19,12 @@ jobs:
   inspect:
     runs-on: windows-latest
     timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.artifact.outputs.sha }}
+      installer_hash: ${{ steps.artifact.outputs.installer_hash }}
     steps:
       - name: Download and verify the selected artifact
+        id: artifact
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ inputs.run_id }}
@@ -24,13 +32,16 @@ jobs:
           if ($env:RUN_ID -notmatch '^\d+$') { throw 'Invalid run ID' }
           $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:RUN_ID" | ConvertFrom-Json
           if ($run.path -ne '.github/workflows/gxroute.yml' -or $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY -or
-              $run.event -notin @('push','workflow_dispatch')) { throw 'Unexpected build origin' }
+              $run.event -notin @('push','workflow_dispatch') -or $run.head_branch -ne 'gxroute' -or
+              $run.conclusion -ne 'success') { throw 'Expected a successful gxroute build' }
           gh run download $env:RUN_ID --repo $env:GITHUB_REPOSITORY --pattern 'GxRoute-*-windows-x64' --dir bundle
           if ($LASTEXITCODE) { throw 'Could not download the build' }
           $packages = @(Get-ChildItem bundle -Recurse -Filter '*-setup.exe')
           if ($packages.Count -ne 1) { throw 'Expected one installer' }
           $sum = (Get-Content -Raw (Join-Path $packages[0].DirectoryName 'SHA256SUMS.txt')).Split(' ')[0]
           if ((Get-FileHash $packages[0].FullName).Hash -ne $sum) { throw 'Installer hash mismatch' }
+          "sha=$($run.head_sha)" >> $env:GITHUB_OUTPUT
+          "installer_hash=$sum" >> $env:GITHUB_OUTPUT
           "Verified installer from run $env:RUN_ID at $($run.head_sha) with SHA256 $sum" >> $env:GITHUB_STEP_SUMMARY
 
       - name: Inspect the installed files and service
@@ -77,3 +88,94 @@ jobs:
           if (-not (Get-Process gxroute-core -ErrorAction SilentlyContinue)) { throw 'Core did not start' }
           if (-not $web) { throw 'WebView2 host did not start' }
           if ($app.MainWindowTitle -and $app.MainWindowTitle -ne 'GxRoute') { throw 'Unexpected window title' }
+
+  publish:
+    if: inputs.publish && github.ref == 'refs/heads/gxroute' && github.repository == 'GX-Swjtu/GxRoute'
+    needs: inspect
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    concurrency:
+      group: gxroute-releases
+      cancel-in-progress: false
+    env:
+      RUN_ID: ${{ inputs.run_id }}
+      SOURCE_SHA: ${{ needs.inspect.outputs.sha }}
+      INSTALLER_HASH: ${{ needs.inspect.outputs.installer_hash }}
+    steps:
+      - name: Retrieve only the verified installer and its public key
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" --pattern 'GxRoute-*-windows-x64' --dir bundle
+          gh api "repos/$GITHUB_REPOSITORY/contents/gxroute/updater.pub?ref=$SOURCE_SHA" --jq .content | base64 -d | base64 -d > updater.pub
+          mkdir dist
+          cp "$(find bundle -type f -name '*-setup.exe')" dist/
+          cd dist
+          file=$(basename ./*-setup.exe)
+          [[ "$file" =~ ^GxRoute_([0-9]+\.[0-9]+\.[0-9]+)_x64-setup\.exe$ ]]
+          version=${BASH_REMATCH[1]}
+          echo "$INSTALLER_HASH  $file" > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "FILE=$file" >> "$GITHUB_ENV"
+          echo "TAG=gxroute-v$version" >> "$GITHUB_ENV"
+
+      - name: Prepare the standalone signer
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y minisign
+          npm install --prefix signer --ignore-scripts --no-audit --no-fund @tauri-apps/cli@2.13.1
+
+      - name: Sign the Windows updater payload
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.GXROUTE_UPDATER_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.GXROUTE_UPDATER_PASSWORD }}
+        run: |
+          test -n "$TAURI_SIGNING_PRIVATE_KEY" && test -n "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" || exit 1
+          signer/node_modules/.bin/tauri signer sign --app-version "$VERSION" "dist/$FILE" > /dev/null
+
+      - name: Verify signature and generate the direct and mirror manifests
+        working-directory: dist
+        run: |
+          base64 -d "$FILE.sig" > ../installer.minisig
+          minisign -Vm "$FILE" -p ../updater.pub -x ../installer.minisig
+          python3 - <<'PY'
+          import datetime, json, os
+          from pathlib import Path
+          repo = os.environ['GITHUB_REPOSITORY']
+          file, version, tag = (os.environ[name] for name in ('FILE', 'VERSION', 'TAG'))
+          url = f'https://github.com/{repo}/releases/download/{tag}/{file}'
+          signature = Path(file + '.sig').read_text().strip()
+          notes = f'GxRoute {version} for Windows x64\n\n[Release notes](https://github.com/{repo}/releases/tag/{tag})'
+          now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')
+          for name, prefix in [('update.json', ''), ('update-proxy.json', 'https://update.hwdns.net/')]:
+              payload = dict(url=prefix + url, signature=signature)
+              platforms = dict.fromkeys(('windows-x86_64', 'windows-x86_64-nsis'), payload)
+              manifest = dict(version=version, notes=notes, pub_date=now, platforms=platforms)
+              Path(name).write_text(json.dumps(manifest, indent=2) + '\n')
+          PY
+
+      - name: Publish only a newer stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '[.[] | select(.draft == false and .prerelease == false) | .tag_name | select(startswith("gxroute-v")) | ltrimstr("gxroute-v")] | .[]' | sort -V | tail -1)
+          if [[ -n "$latest" ]]; then
+            test "$latest" != "$VERSION"
+            test "$(printf '%s\n' "$latest" "$VERSION" | sort -V | tail -1)" = "$VERSION"
+          fi
+          cat > notes.md <<EOF
+          GxRoute $VERSION for Windows x64 is a personal build of [Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev/releases/tag/v$VERSION) with a matching GxRoute service.
+
+          Download **$FILE** to install. The updater checks the GxRoute signature. The installer has no Windows Authenticode certificate.
+
+          SHA-256 $INSTALLER_HASH
+
+          [Windows build](https://github.com/$GITHUB_REPOSITORY/actions/runs/$RUN_ID) · [Source](https://github.com/$GITHUB_REPOSITORY/tree/$SOURCE_SHA) · GPL-3.0
+          EOF
+          gh release create "$TAG" dist/* -R "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --latest --title "GxRoute $VERSION" --notes-file notes.md
