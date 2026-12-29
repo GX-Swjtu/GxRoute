@@ -5,6 +5,22 @@ The `gxroute` branch starts at **v2.6.0**. The upstream source and license remai
 in this repository. [The build script](gxroute/prepare.py) applies the changes to
 temporary desktop and service checkouts on the Windows runner.
 
+### Publish from a tag
+
+Merge the upstream stable release into `gxroute` and push the branch to this
+fork. To publish, push a new tag named `gxroute-vX.Y.Z` on the merged commit.
+For example, when the application version is `2.6.1`, run
+`git push origin HEAD:refs/tags/gxroute-v2.6.1` from that commit.
+Keep upstream `vX.Y.Z` tags local. They can trigger the upstream release workflow.
+
+The [tag run](https://github.com/GX-Swjtu/GxRoute/actions/workflows/gxroute.yml)
+builds and tests the Windows x64 installer, signs it, and publishes the release
+with both updater manifests. The tag must match the application version and the
+installer. Only a newer stable version can become the latest release. If a job
+fails, inspect the run and retry failed jobs without moving the tag.
+
+### Test a build or publish manually
+
 1. Open [GxRoute Windows x64](https://github.com/GX-Swjtu/GxRoute/actions/workflows/gxroute.yml)
    and choose **Run workflow** on the `gxroute` branch.
 2. Leave `upstream_tag` blank to build the branch, or enter an upstream stable
@@ -35,10 +51,6 @@ stable and alpha Mihomo cores and the geographic databases. Their versions can
 change between builds. The installation uses its own GxRoute service and data
 folder. The application icon, deep links and subscription protocol remain compatible
 with the upstream project.
-
-To make a tested release the branch baseline, fetch the tag from the upstream
-repository, merge it into `gxroute`, and push the branch to this fork. Keep
-upstream release tags local. Pushing release tags can run upstream publishing jobs.
 
 ---
 

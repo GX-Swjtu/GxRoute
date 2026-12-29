@@ -1,5 +1,15 @@
 name: Verify and publish GxRoute
 on:
+  workflow_call:
+    inputs:
+      source_sha:
+        type: string
+        required: true
+    secrets:
+      GXROUTE_UPDATER_KEY:
+        required: true
+      GXROUTE_UPDATER_PASSWORD:
+        required: true
   workflow_dispatch:
     inputs:
       run_id:
@@ -27,22 +37,31 @@ jobs:
         id: artifact
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ inputs.run_id }}
+          RUN_ID: ${{ inputs.run_id || github.run_id }}
+          BUILD_SHA: ${{ inputs.source_sha }}
         run: |
           if ($env:RUN_ID -notmatch '^\d+$') { throw 'Invalid run ID' }
-          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:RUN_ID" | ConvertFrom-Json
-          if ($run.path -ne '.github/workflows/gxroute.yml' -or $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY -or
-              $run.event -notin @('push','workflow_dispatch') -or $run.head_branch -ne 'gxroute' -or
-              $run.conclusion -ne 'success') { throw 'Expected a successful gxroute build' }
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            # The caller's Windows job succeeded, but the release run is still in progress.
+            if ($env:RUN_ID -ne $env:GITHUB_RUN_ID -or $env:GITHUB_REF -cnotmatch '^refs/tags/gxroute-v[0-9]+\.[0-9]+\.[0-9]+$' -or
+                $env:BUILD_SHA -cnotmatch '^[0-9a-f]{40}$') { throw 'Expected the current release build' }
+            $sha = $env:BUILD_SHA
+          } else {
+            $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:RUN_ID" | ConvertFrom-Json
+            if ($run.path -ne '.github/workflows/gxroute.yml' -or $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY -or
+                $run.event -notin @('push','workflow_dispatch') -or $run.head_branch -ne 'gxroute' -or
+                $run.conclusion -ne 'success') { throw 'Expected a successful gxroute build' }
+            $sha = $run.head_sha
+          }
           gh run download $env:RUN_ID --repo $env:GITHUB_REPOSITORY --pattern 'GxRoute-*-windows-x64' --dir bundle
           if ($LASTEXITCODE) { throw 'Could not download the build' }
           $packages = @(Get-ChildItem bundle -Recurse -Filter '*-setup.exe')
           if ($packages.Count -ne 1) { throw 'Expected one installer' }
           $sum = (Get-Content -Raw (Join-Path $packages[0].DirectoryName 'SHA256SUMS.txt')).Split(' ')[0]
           if ((Get-FileHash $packages[0].FullName).Hash -ne $sum) { throw 'Installer hash mismatch' }
-          "sha=$($run.head_sha)" >> $env:GITHUB_OUTPUT
+          "sha=$sha" >> $env:GITHUB_OUTPUT
           "installer_hash=$sum" >> $env:GITHUB_OUTPUT
-          "Verified installer from run $env:RUN_ID at $($run.head_sha) with SHA256 $sum" >> $env:GITHUB_STEP_SUMMARY
+          "Verified installer from run $env:RUN_ID at $sha with SHA256 $sum" >> $env:GITHUB_STEP_SUMMARY
 
       - name: Inspect the installed files and service
         run: |
@@ -90,7 +109,11 @@ jobs:
           if ($app.MainWindowTitle -and $app.MainWindowTitle -ne 'GxRoute') { throw 'Unexpected window title' }
 
   publish:
-    if: inputs.publish && github.ref == 'refs/heads/gxroute' && github.repository == 'GX-Swjtu/GxRoute'
+    if: >-
+      github.repository == 'GX-Swjtu/GxRoute' && (
+        (github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/gxroute') ||
+        (github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted)
+      )
     needs: inspect
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -101,7 +124,7 @@ jobs:
       group: gxroute-releases
       cancel-in-progress: false
     env:
-      RUN_ID: ${{ inputs.run_id }}
+      RUN_ID: ${{ inputs.run_id || github.run_id }}
       SOURCE_SHA: ${{ needs.inspect.outputs.sha }}
       INSTALLER_HASH: ${{ needs.inspect.outputs.installer_hash }}
     steps:
@@ -118,6 +141,9 @@ jobs:
           file=$(basename ./*-setup.exe)
           [[ "$file" =~ ^GxRoute_([0-9]+\.[0-9]+\.[0-9]+)_x64-setup\.exe$ ]]
           version=${BASH_REMATCH[1]}
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$GITHUB_REF" == "refs/tags/gxroute-v$version" ]] || { echo 'Installer and release tag differ'; exit 1; }
+          fi
           echo "$INSTALLER_HASH  $file" > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
           echo "VERSION=$version" >> "$GITHUB_ENV"
@@ -164,7 +190,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '[.[] | select(.draft == false and .prerelease == false) | .tag_name | select(startswith("gxroute-v")) | ltrimstr("gxroute-v")] | .[]' | sort -V | tail -1)
+          latest=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '[.[] | select(.draft == false and .prerelease == false) | .tag_name | select(startswith("gxroute-v")) | ltrimstr("gxroute-v")] | .[]' | sort -V | tail -1)
           if [[ -n "$latest" ]]; then
             test "$latest" != "$VERSION"
             test "$(printf '%s\n' "$latest" "$VERSION" | sort -V | tail -1)" = "$VERSION"
@@ -178,4 +204,10 @@ jobs:
 
           [Windows build](https://github.com/$GITHUB_REPOSITORY/actions/runs/$RUN_ID) · [Source](https://github.com/$GITHUB_REPOSITORY/tree/$SOURCE_SHA) · GPL-3.0
           EOF
-          gh release create "$TAG" dist/* -R "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --latest --title "GxRoute $VERSION" --notes-file notes.md
+          tag_args=(--target "$SOURCE_SHA")
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            tagged_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$TAG" --jq .sha)
+            [[ "$tagged_sha" == "$SOURCE_SHA" ]] || { echo 'Release tag moved after checkout'; exit 1; }
+            tag_args=(--verify-tag)
+          fi
+          gh release create "$TAG" dist/* -R "$GITHUB_REPOSITORY" "${tag_args[@]}" --latest --title "GxRoute $VERSION" --notes-file notes.md
